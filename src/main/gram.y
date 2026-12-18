@@ -121,6 +121,10 @@ static void setId(yyltype loc){
 	    _current_token, (loc).id, 0 ) ;
 }
 
+/* namespace accesses (nsget) are recorded as "expr" in the parse data,
+   as they were before nested accesses (pkg::a::b) were allowed */
+#define setIdExpr(loc) do { _current_token = YYSYMBOL_expr; setId(loc); } while (0)
+
 # define YYLTYPE yyltype
 # define YYLLOC_DEFAULT(Current, Rhs, N)				\
     do	{ 								\
@@ -507,14 +511,7 @@ expr	: 	NUM_CONST			{ $$ = $1;	setId(@$); }
 	|	REPEAT expr_or_assign_or_help	    { $$ = xxrepeat($1,$2);	setId(@$); }
 	|	expr LBB sublist ']' ']'	{ $$ = xxsubscript($1,$2,$3);	setId(@$); }
 	|	expr '[' sublist ']'		{ $$ = xxsubscript($1,$2,$3);	setId(@$); }
-	|	SYMBOL NS_GET SYMBOL		{ $$ = xxbinary($2,$1,$3);      setId(@$); modif_token( &@1, SYMBOL_PACKAGE ) ; }
-	|	SYMBOL NS_GET STR_CONST		{ $$ = xxbinary($2,$1,$3);      setId(@$); modif_token( &@1, SYMBOL_PACKAGE ) ; }
-	|	STR_CONST NS_GET SYMBOL		{ $$ = xxbinary($2,$1,$3);	setId(@$); }
-	|	STR_CONST NS_GET STR_CONST	{ $$ = xxbinary($2,$1,$3);	setId(@$); }
-	|	SYMBOL NS_GET_INT SYMBOL	{ $$ = xxbinary($2,$1,$3);      setId(@$); modif_token( &@1, SYMBOL_PACKAGE ) ;}
-	|	SYMBOL NS_GET_INT STR_CONST	{ $$ = xxbinary($2,$1,$3);      setId(@$); modif_token( &@1, SYMBOL_PACKAGE ) ;}
-	|	STR_CONST NS_GET_INT SYMBOL	{ $$ = xxbinary($2,$1,$3);	setId(@$); }
-	|	STR_CONST NS_GET_INT STR_CONST	{ $$ = xxbinary($2,$1,$3);	setId(@$); }
+	|	nsget				{ $$ = $1; @$ = @1; identifier--; /* reuse the id of the nsget node */ }
 	|	expr '$' SYMBOL			{ $$ = xxbinary($2,$1,$3);	setId(@$); }
 	|	expr '$' STR_CONST		{ $$ = xxbinary($2,$1,$3);	setId(@$); }
 	|	expr '@' SYMBOL			{ $$ = xxbinary($2,$1,$3);      setId(@$); modif_token( &@3, SLOT ) ; }
@@ -523,6 +520,20 @@ expr	: 	NUM_CONST			{ $$ = $1;	setId(@$); }
 	|	BREAK				{ $$ = xxnxtbrk($1);	setId(@$); }
 	;
 
+
+nsget	:	SYMBOL NS_GET SYMBOL		{ $$ = xxbinary($2,$1,$3);      setIdExpr(@$); modif_token( &@1, SYMBOL_PACKAGE ) ; }
+	|	SYMBOL NS_GET STR_CONST		{ $$ = xxbinary($2,$1,$3);      setIdExpr(@$); modif_token( &@1, SYMBOL_PACKAGE ) ; }
+	|	STR_CONST NS_GET SYMBOL		{ $$ = xxbinary($2,$1,$3);	setIdExpr(@$); }
+	|	STR_CONST NS_GET STR_CONST	{ $$ = xxbinary($2,$1,$3);	setIdExpr(@$); }
+	|	SYMBOL NS_GET_INT SYMBOL	{ $$ = xxbinary($2,$1,$3);      setIdExpr(@$); modif_token( &@1, SYMBOL_PACKAGE ) ;}
+	|	SYMBOL NS_GET_INT STR_CONST	{ $$ = xxbinary($2,$1,$3);      setIdExpr(@$); modif_token( &@1, SYMBOL_PACKAGE ) ;}
+	|	STR_CONST NS_GET_INT SYMBOL	{ $$ = xxbinary($2,$1,$3);	setIdExpr(@$); }
+	|	STR_CONST NS_GET_INT STR_CONST	{ $$ = xxbinary($2,$1,$3);	setIdExpr(@$); }
+	|	nsget NS_GET SYMBOL		{ $$ = xxbinary($2,$1,$3);	setIdExpr(@$); }
+	|	nsget NS_GET STR_CONST		{ $$ = xxbinary($2,$1,$3);	setIdExpr(@$); }
+	|	nsget NS_GET_INT SYMBOL		{ $$ = xxbinary($2,$1,$3);	setIdExpr(@$); }
+	|	nsget NS_GET_INT STR_CONST	{ $$ = xxbinary($2,$1,$3);	setIdExpr(@$); }
+	;
 
 cond	:	'(' expr_or_help ')'			{ $$ = xxcond($2);   }
 	;

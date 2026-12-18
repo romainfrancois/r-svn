@@ -5969,6 +5969,19 @@ function(dir) {
 
 ### * .check_packages_used
 
+## The components of the left operand of '::' or ':::': c("pkg", "a", "b")
+## for pkg::a::b::f
+.ns_get_path <- function(x)
+{
+    path <- character()
+    while(is.call(x) && length(x) == 3L &&
+          deparse(x[[1L]])[1L] %in% c("::", ":::")) {
+        path <- c(deparse(x[[3L]]), path)
+        x <- x[[2L]]
+    }
+    c(deparse(x), path)
+}
+
 .check_packages_used <-
 function(package, dir, lib.loc = NULL)
 {
@@ -6099,21 +6112,35 @@ function(package, dir, lib.loc = NULL)
                     }
                 }
             } else if(Call %in% "::") {
-                pkg <- deparse(e[[2L]])
+                ## pkg::a::b::f: the package is 'pkg', the namespace
+                ## whose exports are checked is "pkg::a::b"
+                nsp <- .ns_get_path(e[[2L]])
+                pkg <- nsp[1L]
+                nsp <- paste(nsp, collapse = "::")
                 all_imports <<- c(all_imports, pkg)
                 if(pkg %notin% imports)
                     bad_imports <<- c(bad_imports, pkg)
                 else {
-                    imp2 <<- c(imp2, pkg)
+                    imp2 <<- c(imp2, nsp)
                     imp2f <<- c(imp2f, deparse(e[[3L]]))
                 }
+                ## the operands are names, not code: in pkg::a::f,
+                ## pkg::a is not an access to an object 'a'
+                return(invisible())
             } else if(Call %in% ":::") {
-                pkg <- deparse(e[[2L]])
+                nsp <- .ns_get_path(e[[2L]])
+                pkg <- nsp[1L]
                 all_imports <<- c(all_imports, pkg)
-                imp3 <<- c(imp3, pkg)
-                imp3f <<- c(imp3f, deparse(e[[3L]]))
+                ## pkg::a:::f within pkg is the way to reach the
+                ## internals of a sub-namespace: not a ::: self-call
+                if(length(nsp) == 1L || pkg != pkg_name) {
+                    imp3 <<- c(imp3, pkg)
+                    imp3f <<- c(imp3f, paste(c(nsp[-1L], deparse(e[[3L]])),
+                                             collapse = "::"))
+                }
                 if(pkg %notin% imports)
                     bad_imports <<- c(bad_imports, pkg)
+                return(invisible())
             } else if(Call %in% c("setClass", "setMethod")) {
                 uses_methods <<- TRUE
             } else if((Call %in% c("<-", "<<-")) &&
@@ -6231,14 +6258,16 @@ function(package, dir, lib.loc = NULL)
             ns <- .getNamespace(p)
             value <- if(is.null(ns)) {
                 ## this could be noisy
-                tryCatch(suppressWarnings(suppressMessages(loadNamespace(p))),
+                ## (getNamespace() also finds sub-namespaces "pkg::a")
+                tryCatch(suppressWarnings(suppressMessages(getNamespace(p))),
                          error = function(e) e)
             } else NULL
             if (!inherits(value, "error")) {
                 ns <- asNamespace(p)
                 exps <- c(ls(envir = .getNamespaceInfo(ns, "exports"),
                              all.names = TRUE),
-                          ls(envir = .getNamespaceInfo(ns, "lazydata"),
+                          ls(envir = .getNamespaceInfo(ns, "lazydata") %||%
+                                 emptyenv(),
                              all.names = TRUE),
                           extras[[p]])
                 this2 <- setdiff(this, exps)
@@ -6554,11 +6583,11 @@ function(db, files)
                     }
                 }
             } else if(Call %in%  "::") {
-                pkg <- deparse(e[[2L]])
+                pkg <- .ns_get_path(e[[2L]])[1L]
                 if(! pkg %in% depends_suggests)
                     bad_imports <<- c(bad_imports, pkg)
             } else if(Call %in%  ":::") {
-                pkg <- deparse(e[[2L]])
+                pkg <- .ns_get_path(e[[2L]])[1L]
                 if(! pkg %in% depends_suggests)
                     bad_imports <<- c(bad_imports, pkg)
             } else if((Call %in% "data" && length(e) >= 3L) ||

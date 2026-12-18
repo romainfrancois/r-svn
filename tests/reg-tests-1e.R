@@ -1834,6 +1834,29 @@ options(op)# reverting
 
 
 
+## Nested namespace access pkg::a::b::f parses, nesting to the left
+e <- quote(`::`(`::`(`::`(pkg, a), b), f))
+stopifnot(exprs = {
+    identical(str2lang("pkg::a::b::f"), e)
+    identical(deparse(e), "pkg::a::b::f")
+    identical(str2lang("pkg:::a::f"), quote(`::`(`:::`(pkg, a), f)))
+    identical(str2lang("'pkg'::a::\"f\""), quote(`::`(`::`("pkg", a), "f")))
+    identical(str2lang("stats::sd"), quote(`::`(stats, sd)))
+})
+## only names and strings: these are still syntax errors
+for(txt in c("f(x)::y", "(a::b)::c", "a::b$c::d", "1::a"))
+    stopifnot(inherits(tryCatch(str2lang(txt), error = identity), "error"))
+## parse data: '::' nodes are "expr", as before
+pd <- getParseData(parse(text = "pkg::a::f(1)", keep.source = TRUE))
+stopifnot(identical(pd$token[order(pd$id)],
+                    c("SYMBOL_PACKAGE", "NS_GET", "SYMBOL", "expr", "NS_GET",
+                      "SYMBOL_FUNCTION_CALL", "expr", "'('", "NUM_CONST",
+                      "expr", "')'", "expr")))
+## a missing sub-namespace is an error
+stopifnot(grepl("there is no sub-namespace 'stats::nope'",
+                tryCatch(stats::nope::sd, error = conditionMessage), fixed = TRUE))
+
+
 ## keep at end
 rbind(last =  proc.time() - .pt,
       total = proc.time())

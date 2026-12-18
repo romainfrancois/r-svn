@@ -24,14 +24,25 @@
 ##  2) We use  ':::' instead of '::' inside the code below, for efficiency only
 
 getNamespace <- function(name) {
-    .Internal(getRegisteredNamespace(name)) %||% loadNamespace(name)
+    .Internal(getRegisteredNamespace(name)) %||% .loadNamespaceOrSub(name)
+}
+
+## "pkg::a::b" names a sub-namespace, registered when 'pkg' is loaded
+.loadNamespaceOrSub <- function(name) {
+    name <- as.character(name)[[1L]]
+    if (!grepl("::", name, fixed = TRUE))
+        return(loadNamespace(name))
+    loadNamespace(sub("::.*$", "", name))
+    .Internal(getRegisteredNamespace(name)) %||%
+        stop(gettextf("there is no sub-namespace %s", sQuote(name)),
+             domain = NA)
 }
 
 .getNamespace <- function(name) .Internal(getRegisteredNamespace(name))
 
 ..getNamespace <- function(name, where) {
     .Internal(getRegisteredNamespace(name)) %||%
-	tryCatch(loadNamespace(name), error = function(e) {
+	tryCatch(.loadNamespaceOrSub(name), error = function(e) {
              tr <- Sys.getenv("_R_NO_REPORT_MISSING_NAMESPACES_")
              if( tr == "false" || (where != "<unknown>" && !nzchar(tr)) ) {
                  warning(gettextf("namespace %s is not available and has been replaced\nby .GlobalEnv when processing object %s",
@@ -44,7 +55,93 @@ getNamespace <- function(name) {
          })
 }
 
-loadedNamespaces <- function() names(.Internal(getNamespaceRegistry()))
+loadedNamespaces <- function() {
+    nms <- names(.Internal(getNamespaceRegistry()))
+    ## sub-namespaces ("pkg::a") are registered too, but are not packages
+    nms[!grepl("::", nms, fixed = TRUE)]
+}
+
+## Sub-namespaces.  The code in a subdirectory R/<a>/<b> of a package's
+## sources (other than the OS-specific R/unix and R/windows) is
+## installed to R/namespaces/<a>/<b>/_code and loaded into the
+## namespace "pkg::a::b", whose enclosure is "pkg::a", itself enclosed by
+## the namespace of "pkg".  Its exports are declared in the package's
+## NAMESPACE file, as in export(a::b::f), and accessed as pkg::a::b::f.
+.subNamespaceDirs <- function(pkgpath)
+{
+    root <- file.path(pkgpath, "R", "namespaces")
+    if (!dir.exists(root)) return(character())
+    dirs <- list.dirs(root, full.names = FALSE, recursive = TRUE)
+    sort(dirs[nzchar(dirs)], method = "radix") # parents first
+}
+
+.loadSubNamespaces <- function(ns, package, pkgpath,
+                               keep.source, keep.parse.data)
+{
+    dirs <- .subNamespaceDirs(pkgpath)
+    if (!length(dirs)) return(invisible(character()))
+    version <- .getNamespaceInfo(ns, "spec")[["version"]]
+    nsnames <- paste(package, gsub("/", "::", dirs, fixed = TRUE),
+                     sep = "::")
+    subs <- setNames(vector("list", length(dirs)), nsnames)
+    for (i in seq_along(dirs)) {
+        parent <- if (grepl("/", dirs[i], fixed = TRUE))
+            .Internal(getRegisteredNamespace(sub("::[^:]+$", "", nsnames[i])))
+        else ns
+        env <- new.env(parent = parent, hash = TRUE)
+        info <- new.env(hash = TRUE, parent = baseenv())
+        env$.__NAMESPACE__. <- info
+        info$spec <- c(name = nsnames[i], version = version)
+        info$exports <- new.env(hash = TRUE, parent = baseenv())
+        info$imports <- list("base" = TRUE)
+        info$path <- .getNamespaceInfo(ns, "path")
+        info$S3methods <- matrix(NA_character_, 0L, 4L)
+        env$.packageName <- package
+        .Internal(registerNamespace(nsnames[i], env))
+        subs[[i]] <- env
+        code <- file.path(pkgpath, "R", "namespaces", dirs[i], "_code")
+        if (file.exists(paste0(code, ".rdb")))
+            lazyLoad(code, env, filter = function(n) n != ".__NAMESPACE__.")
+        else if (file.exists(code)) {
+            save.enc <- options(encoding = "native.enc")
+            res <- try(sys.source(code, env, keep.source = keep.source,
+                                  keep.parse.data = keep.parse.data))
+            options(save.enc)
+            if (inherits(res, "try-error"))
+                stop(gettextf("unable to load R code in sub-namespace %s",
+                              sQuote(nsnames[i])), call. = FALSE, domain = NA)
+        }
+    }
+    ## the environments, for code2LazyLoadDB() after a partial load
+    setNamespaceInfo(ns, "subnamespaces", subs)
+    invisible(subs)
+}
+
+## exports given as "a::b::f" in NAMESPACE go to sub-namespace "pkg::a::b"
+.exportSubNamespaces <- function(package, exports)
+{
+    path <- sub("::[^:]+$", "", exports)
+    var <- sub("^.*::", "", exports)
+    for (p in unique(path)) {
+        nsname <- paste(package, p, sep = "::")
+        sub <- .Internal(getRegisteredNamespace(nsname))
+        if (is.null(sub))
+            stop(gettextf("cannot export %s: there is no sub-namespace %s",
+                          paste(sQuote(exports[path == p]), collapse = ", "),
+                          sQuote(nsname)), call. = FALSE, domain = NA)
+        namespaceExport(sub, var[path == p])
+    }
+}
+
+.subNamespaces <- function(package)
+{
+    nms <- names(.Internal(getNamespaceRegistry()))
+    nms[startsWith(nms, paste0(package, "::"))]
+}
+
+.unregisterSubNamespaces <- function(package)
+    for (n in rev(.subNamespaces(package)))
+        .Internal(unregisterNamespace(n))
 
 isNamespaceLoaded <- function(name) .Internal(isRegisteredNamespace(name))
 
@@ -507,7 +604,10 @@ loadNamespace <- function (package, lib.loc = NULL,
         }
 
         ns <- makeNamespace(package, version = version, lib = package.lib)
-        on.exit(.Internal(unregisterNamespace(package)))
+        on.exit({
+            .Internal(unregisterNamespace(package))
+            .unregisterSubNamespaces(package)
+        })
 
         ## process imports
 	if(lev > 1L) message("-- processing imports for ", dQuote(package))
@@ -570,6 +670,11 @@ loadNamespace <- function (package, lib.loc = NULL,
         # a package without R code currently is required to have a namespace
         # else warning(gettextf("package %s contains no R code",
         #                        sQuote(package)), call. = FALSE, domain = NA)
+
+        ## load the code of the sub-namespaces, R/namespaces/*
+        .loadSubNamespaces(env, package, pkgpath,
+                           keep.source = keep.source,
+                           keep.parse.data = keep.parse.data)
 
         ## partial loading stops at this point
         ## -- used in preparing for lazy-loading
@@ -811,9 +916,15 @@ loadNamespace <- function (package, lib.loc = NULL,
             exports <- exports[! exports %in% stoplist]
         }
 	if(lev > 2L) message("--- processing exports for ", dQuote(package))
+        if (any(subexp <- grepl("::", exports, fixed = TRUE))) {
+            .exportSubNamespaces(package, exports[subexp])
+            exports <- exports[!subexp]
+        }
         namespaceExport(ns, exports)
 	if(lev > 2L) message("--- sealing exports for ", dQuote(package))
         sealNamespace(ns)
+        for (n in .subNamespaces(package))
+            lockEnvironment(.Internal(getRegisteredNamespace(n)), TRUE)
         runUserHook(package, pkgpath)
         on.exit()
 	if(lev > 0L) message("- done loading ", dQuote(package))
@@ -888,6 +999,12 @@ unloadNamespace <- function(ns)
 	for(fun in rev(hook)) try(fun(nsname, nspath))
 	runHook(".onUnload", ns, nspath)
 	.Internal(unregisterNamespace(nsname))
+	for (n in rev(.subNamespaces(nsname))) {
+	    .Internal(unregisterNamespace(n))
+	    .Internal(lazyLoadDBflush(file.path(nspath, "R", "namespaces",
+	        gsub("::", "/", sub("^[^:]+::", "", n), fixed = TRUE),
+	        "_code.rdb")))
+	}
 	if(.isMethodsDispatchOn() && methods:::.hasS4MetaData(ns))
 	    methods::cacheMetaData(ns, FALSE, ns)
 	.Internal(lazyLoadDBflush(paste0(nspath, "/R/", nsname, ".rdb")))

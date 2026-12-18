@@ -4065,19 +4065,69 @@ attribute_hidden SEXP do_getNSValue(SEXP call, SEXP op, SEXP args, SEXP rho)
     return R_getNSValue(R_NilValue, ns, name, exported);
 }
 
+/* After library(pkg), the top-level sub-namespaces of pkg can be named
+   without the package in code evaluated from the global environment:
+   a::b::f then means pkg::a::b::f.  attachNamespace() records them in
+   the "subnamespaces" attribute of the package environment, a character
+   vector c(a = "pkg::a").  Only a symbol is looked up: "a"::f always
+   means package 'a'.  Code in namespaces is not affected, so attaching
+   a package cannot change what pkg::f means in other packages. */
+static SEXP attachedSubNamespace(SEXP lhs, SEXP rho)
+{
+    static SEXP R_SubNamespacesSymbol = NULL;
+    if (R_SubNamespacesSymbol == NULL)
+	R_SubNamespacesSymbol = install("subnamespaces");
+
+    SEXP head = lhs;
+    while (isNSGetCall(head))
+	head = CADR(head);
+    if (TYPEOF(head) != SYMSXP || topenv(R_NilValue, rho) != R_GlobalEnv)
+	return NULL;
+
+    const char *h = CHAR(PRINTNAME(head));
+    for (SEXP env = ENCLOS(R_GlobalEnv); env != R_EmptyEnv;
+	 env = ENCLOS(env)) {
+	SEXP subs = getAttrib(env, R_SubNamespacesSymbol);
+	if (TYPEOF(subs) != STRSXP)
+	    continue;
+	SEXP nms = getAttrib(subs, R_NamesSymbol);
+	for (R_xlen_t i = 0; i < XLENGTH(subs); i++)
+	    if (! strcmp(CHAR(STRING_ELT(nms, i)), h)) {
+		/* "pkg::a" followed by the rest of the path after 'a' */
+		SEXP call = R_NilValue;
+		const char *full = translateChar(STRING_ELT(subs, i));
+		char *buf = R_alloc(strlen(full) + nsPathLength(call, lhs) + 1,
+				    sizeof(char));
+		SEXP hd;
+		nsPathWrite(call, lhs, buf, &hd);
+		size_t rest = strlen(buf) - strlen(h);
+		memmove(buf + strlen(full), buf + strlen(h), rest + 1);
+		memcpy(buf, full, strlen(full));
+		SEXP ns = R_findVarInFrame(R_NamespaceRegistry, install(buf));
+		if (ns == R_UnboundValue || ! R_IsNamespaceEnv(ns))
+		    errorcall_cpy(R_NilValue,
+				  _("there is no sub-namespace '%s'"), buf);
+		return ns;
+	    }
+    }
+    return NULL;
+}
+
 attribute_hidden
 SEXP do_colon2(SEXP call, SEXP op, SEXP args, SEXP rho)
 {
     checkArity(op, args);
+    SEXP ns = attachedSubNamespace(CAR(args), rho);
     /* use R_NilValue for the call to avoid changing the error message */
-    return R_getNSValue(R_NilValue, CAR(args), CADR(args), TRUE);
+    return R_getNSValue(R_NilValue, ns ? ns : CAR(args), CADR(args), TRUE);
 }
 
 attribute_hidden
 SEXP do_colon3(SEXP call, SEXP op, SEXP args, SEXP rho)
 {
     checkArity(op, args);
-    return R_getNSValue(call, CAR(args), CADR(args), FALSE);
+    SEXP ns = attachedSubNamespace(CAR(args), rho);
+    return R_getNSValue(call, ns ? ns : CAR(args), CADR(args), FALSE);
 }
 
 attribute_hidden SEXP do_importIntoEnv(SEXP call, SEXP op, SEXP args, SEXP rho)

@@ -374,6 +374,27 @@ stopifnot(identical(environment(sq), asNamespace("nestedNS::geom::shapes")))
 unloadNamespace("nestedNS")
 stopifnot(!isNamespaceLoaded("nestedNS::geom"),
           nestedNS::geom::area(1) == pi) # loads again
+## after library(), top-level sub-namespaces can be named without the
+## package in code evaluated from the global environment
+library(nestedNS)
+stopifnot(exprs = {
+    geom::area(1) == pi
+    geom::shapes::circle(1) == pi
+    geom:::geom_secret() == "geom secret sees package internal"
+    top() == 4 * pi
+    identical(attr(as.environment("package:nestedNS"), "subnamespaces"),
+              c(geom = "nestedNS::geom", utils2 = "nestedNS::utils2"))
+})
+## byte-compiled
+stopifnot(compiler::cmpfun(function() geom::area(1))() == pi)
+## not in code of namespaces: there 'geom' is a package name
+local({
+    f <- function() geom::area(1)
+    environment(f) <- asNamespace("tools")
+    stopifnot(inherits(tryCatch(f(), error = identity), "error"))
+})
+detach("package:nestedNS")
+stopifnot(inherits(tryCatch(geom::area(1), error = identity), "error"))
 
 
 ## These used to fail because of the sym.link in pkgA

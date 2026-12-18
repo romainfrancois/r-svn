@@ -225,6 +225,25 @@ attachNamespace <- function(ns, pos = 2L, depends = NULL, exclude, include.only)
     ## we do not want to run e.g. .onDetach here
     on.exit(.Internal(detach(pos)))
     attr(env, "path") <- nspath
+    ## Top-level sub-namespaces of an attached package can be named
+    ## without the package in code evaluated from the global
+    ## environment: after library(pkg), a::f means pkg::a::f.
+    ## A quoted name, "a"::f, always means package 'a'.
+    subs <- .subNamespaces(nsname)
+    rel <- substring(subs, nchar(nsname) + 3L)
+    top <- !grepl("::", rel, fixed = TRUE)
+    if (any(top)) {
+        subs <- structure(subs[top], names = rel[top])
+        attr(env, "subnamespaces") <- subs
+        masked <- names(subs)[vapply(names(subs), function(n)
+            nzchar(system.file(package = n)), NA)]
+        if (length(masked))
+            packageStartupMessage(gettextf(
+                "In code run from the global environment, sub-namespaces of %s mask packages %s: use for example %s to refer to the package",
+                sQuote(nsname), paste(sQuote(masked), collapse = ", "),
+                sprintf('"%s"::name', masked[1L])),
+                domain = NA)
+    }
     exports <- getNamespaceExports(ns)
     importIntoEnv(env, exports, ns, exports)
     ## always exists, might be empty

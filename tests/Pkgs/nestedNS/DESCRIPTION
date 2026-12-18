@@ -1,0 +1,8 @@
+Package: nestedNS
+Title: Sub-namespaces from Subdirectories of R
+Version: 1.0
+Author: R Core
+Maintainer: R Core <R-core@almost.r-project.org>
+Description: Code in R/geom/shapes is the namespace nestedNS::geom::shapes.
+License: GPL (>= 2)
+NeedsCompilation: no

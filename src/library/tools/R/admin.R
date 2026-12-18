@@ -372,6 +372,46 @@ function(dir, outDir)
             stop("unable to write code files")
         ## </NOTE>
     }
+    .install_subnamespace_code_files(codeDir, outCodeDir)
+    invisible()
+}
+
+## Sub-namespaces: each subdirectory R/<a>/<b> of the sources, other
+## than the OS-specific R/unix and R/windows, holds the code of the
+## namespace pkg::a::b.  Its files are collated in C locale order into
+## R/namespaces/<a>/<b>/_code.
+.install_subnamespace_code_files <-
+function(codeDir, outCodeDir)
+{
+    dirs <- list.dirs(codeDir, full.names = FALSE, recursive = TRUE)
+    dirs <- dirs[nzchar(dirs)]
+    top <- sub("/.*$", "", dirs)
+    dirs <- dirs[top %notin% c("unix", "windows")]
+    if(!length(dirs)) return(invisible())
+    parts <- strsplit(dirs, "/", fixed = TRUE)
+    bad <- !vapply(parts, function(p) all(p == make.names(p)), NA)
+    if(any(bad))
+        stop(gettextf("sub-namespace directories must have syntactic names: %s",
+                      paste(sQuote(file.path("R", dirs[bad])), collapse = ", ")),
+             domain = NA)
+    outRoot <- file.path(outCodeDir, "namespaces")
+    for(d in dirs) {
+        out <- file.path(outRoot, d)
+        dir.create(out, recursive = TRUE, showWarnings = FALSE)
+        files <- list_files_with_type(file.path(codeDir, d), "code",
+                                      OS_subdirs = character())
+        outFile <- file.path(out, "_code")
+        file.create(outFile)
+        if(length(files)) {
+            for(f in files) {
+                op <- options(showErrorCalls = FALSE)
+                parse(f)
+                options(op)
+            }
+            if(!all(.file_append_ensuring_LFs(outFile, files)))
+                stop("unable to write code files")
+        }
+    }
     invisible()
 }
 

@@ -83,7 +83,7 @@ loadedNamespaces <- function() {
     version <- .getNamespaceInfo(ns, "spec")[["version"]]
     nsnames <- paste(package, gsub("/", "::", dirs, fixed = TRUE),
                      sep = "::")
-    subs <- setNames(vector("list", length(dirs)), nsnames)
+    subs <- structure(vector("list", length(dirs)), names = nsnames)
     for (i in seq_along(dirs)) {
         parent <- if (grepl("/", dirs[i], fixed = TRUE))
             .Internal(getRegisteredNamespace(sub("::[^:]+$", "", nsnames[i])))

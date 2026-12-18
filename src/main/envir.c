@@ -4355,6 +4355,77 @@ static SEXP callR1(SEXP fun, SEXP arg)
     return val;
 }
 
+/* Nested namespace references: pkg::a::b::name parses as
+   `::`(`::`(`::`(pkg, a), b), name).  The left operand of the outer
+   call is then itself a `::` or `:::` call.  Flatten it into the
+   registered name "pkg::a::b" of the sub-namespace. */
+static Rboolean isNSGetCall(SEXP x)
+{
+    return TYPEOF(x) == LANGSXP &&
+	(CAR(x) == R_DoubleColonSymbol || CAR(x) == R_TripleColonSymbol) &&
+	length(x) == 3;
+}
+
+static SEXP nsPathComponent(SEXP call, SEXP x)
+{
+    switch (TYPEOF(x)) {
+    case SYMSXP: return PRINTNAME(x);
+    case STRSXP: if (LENGTH(x) >= 1) return STRING_ELT(x, 0);
+    /* else fall through */
+    default: errorcall(call, _("bad namespace name"));
+    }
+    return R_NilValue; /* not reached */
+}
+
+/* length of the "::"-separated path */
+static size_t nsPathLength(SEXP call, SEXP x)
+{
+    if (isNSGetCall(x))
+	return nsPathLength(call, CADR(x)) + 2 +
+	    strlen(translateChar(nsPathComponent(call, CADDR(x))));
+    return strlen(translateChar(nsPathComponent(call, x)));
+}
+
+/* writes the path at buf, returns the end; *head gets the package */
+static char *nsPathWrite(SEXP call, SEXP x, char *buf, SEXP *head)
+{
+    const char *comp;
+    if (isNSGetCall(x)) {
+	buf = nsPathWrite(call, CADR(x), buf, head);
+	*buf++ = ':'; *buf++ = ':';
+	comp = translateChar(nsPathComponent(call, CADDR(x)));
+    } else {
+	*head = x;
+	comp = translateChar(nsPathComponent(call, x));
+    }
+    strcpy(buf, comp);
+    return buf + strlen(comp);
+}
+
+static SEXP findSubNamespace(SEXP call, SEXP path)
+{
+    static SEXP R_loadNamespaceSymbol = NULL;
+    if (R_loadNamespaceSymbol == NULL)
+	R_loadNamespaceSymbol = install("loadNamespace");
+
+    const void *vmax = vmaxget();
+    char *buf = R_alloc(nsPathLength(call, path) + 1, sizeof(char));
+    SEXP head = R_NilValue;
+    nsPathWrite(call, path, buf, &head);
+    SEXP name = PROTECT(install(buf));
+    SEXP ns = R_findVarInFrame(R_NamespaceRegistry, name);
+    if (ns == R_UnboundValue) {
+	/* loading the package registers its sub-namespaces */
+	callR1(R_loadNamespaceSymbol, checkNSname(call, head));
+	ns = R_findVarInFrame(R_NamespaceRegistry, name);
+    }
+    if (ns == R_UnboundValue || ! R_IsNamespaceEnv(ns))
+	errorcall_cpy(call, _("there is no sub-namespace '%s'"), buf);
+    vmaxset(vmax);
+    UNPROTECT(1); /* name */
+    return ns;
+}
+
 attribute_hidden SEXP R_getNSValue(SEXP call, SEXP ns, SEXP name, int exported)
 {
     static SEXP R_loadNamespaceSymbol = NULL;
@@ -4368,7 +4439,9 @@ attribute_hidden SEXP R_getNSValue(SEXP call, SEXP ns, SEXP name, int exported)
 	R_getNamespaceNameSymbol = install("getNamespaceName");
     }
 
-    if (R_IsNamespaceEnv(ns))
+    if (isNSGetCall(ns))
+	PROTECT(ns = findSubNamespace(call, ns));
+    else if (R_IsNamespaceEnv(ns))
 	PROTECT(ns);
     else {
 	SEXP pkg = checkNSname(call, ns);
@@ -4402,8 +4475,10 @@ attribute_hidden SEXP R_getNSValue(SEXP call, SEXP ns, SEXP name, int exported)
     }
 
     /* lazydata */
-    SEXP ld = PROTECT(getVarValInFrame(info, R_lazydataSymbol, FALSE));
-    val = getVarValInFrame(ld, name, TRUE);
+    /* sub-namespaces have no lazydata */
+    SEXP ld = PROTECT(getVarValInFrame(info, R_lazydataSymbol, TRUE));
+    val = ld == R_UnboundValue ? R_UnboundValue :
+	getVarValInFrame(ld, name, TRUE);
     if (val != R_UnboundValue) {
 	UNPROTECT(5); /* ns, info, exports, exportName, ld */
 	return val;

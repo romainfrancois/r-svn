@@ -4522,6 +4522,7 @@ static SEXP attachedSubNamespace(SEXP lhs, SEXP rho)
 	head = CADR(head);
     if (TYPEOF(head) != SYMSXP || topenv(R_NilValue, rho) != R_GlobalEnv)
 	return NULL;
+    const void *vmax = vmaxget();
 
     const char *h = CHAR(PRINTNAME(head));
     for (SEXP env = ENCLOS(R_GlobalEnv); env != R_EmptyEnv;
@@ -4546,6 +4547,7 @@ static SEXP attachedSubNamespace(SEXP lhs, SEXP rho)
 		if (ns == R_UnboundValue || ! R_IsNamespaceEnv(ns))
 		    errorcall_cpy(R_NilValue,
 				  _("there is no sub-namespace '%s'"), buf);
+		vmaxset(vmax);
 		return ns;
 	    }
     }

@@ -4514,6 +4514,13 @@ tools::assertError(getGeneric("initialize", where = x)) # caused segfault or bus
 ## in R <= 4.6.2
 
 
+## toupper() and tolower() of non-BMP characters after the first one
+x <- intToUtf8(c(97, 0x1F600, 0x1F64F)) # marked UTF-8 in any locale
+stopifnot(identical(utf8ToInt(toupper(x)), c(65L, 0x1F600L, 0x1F64FL)),
+          identical(utf8ToInt(tolower(x)), c(97L, 0x1F600L, 0x1F64FL)))
+## changed them into other characters on Windows in R <= 4.6.2
+
+
 ## socketSelect() on a socket connection that is not open -- PR#19298
 s <- socketConnection(port = 8083L, open = "")
 msg <- tryCmsg(socketSelect(list(s), timeout = 0))
@@ -4812,6 +4819,119 @@ for (nm in names(ex)) {
       stopifnot(r1[1] < 0, r2 >= 0)
 } ##                  ~~~  ======= where all cases have negative slopes with "monoH.FC"
 
+
+## save(version = 1) and load() of the formats used before R 1.4.0 are defunct
+tf <- tempfile(fileext = ".rda")
+x <- 1
+isDefunct <- function(expr) {
+    e <- tryCatch(expr, error = identity)
+    inherits(e, "error") &&
+        grepl("prior to 2 is defunct", conditionMessage(e), fixed = TRUE)
+}
+stopifnot(isDefunct(save(x, file = tf, version = 1)),
+          isDefunct(do.call(save, list("x", file = tf, version = 1))),
+          !file.exists(tf))
+for(magic in c("RDA1\n", "RDB1\n", "RDX1\n", "1971\n", "1977\n")) {
+    writeBin(c(charToRaw(magic), raw(8)), tf)
+    e <- tryCatch(compiler::loadcmp(tf), error = identity)
+    stopifnot(grepl("prior to 2 is defunct",
+                    tryCatch(load(tf), warning = conditionMessage), fixed = TRUE),
+              inherits(tryCatch(suppressWarnings(load(tf)), error = identity),
+                       "error"),
+              inherits(e, "error"),
+              grepl("before R 1.4.0", conditionMessage(e), fixed = TRUE))
+}
+isCorrupt <- function(bytes) {
+    writeBin(bytes, tf)
+    e <- tryCatch(suppressWarnings(load(tf)), error = identity)
+    inherits(e, "error") &&
+        grepl("bad restore file magic number", conditionMessage(e), fixed = TRUE)
+}
+stopifnot(isCorrupt(charToRaw("not a save file")),
+          isCorrupt(charToRaw("RDX2")), # truncated after the format name
+          grepl("has magic number 'RDX2'",
+                tryCatch(load(tf), warning = conditionMessage), fixed = TRUE))
+## an existing file survives a rejected version 1 save
+writeLines("keep", tf)
+src <- tempfile(fileext = ".R")
+writeLines("f <- function(x) x + 1", src)
+for(safe in c(TRUE, FALSE))
+    stopifnot(isDefunct(save.image(tf, version = 1, safe = safe)))
+stopifnot(inherits(tryCatch(compiler::cmpfile(src, tf, version = 1),
+                            error = identity), "error"),
+          identical(readLines(tf), "keep"))
+save(x, file = tf, version = 2)
+rm(x); load(tf); unlink(c(tf, src))
+stopifnot(identical(x, 1))
+## the version 1 saves and loads gave a deprecation warning and worked in R <= 4.6.x
+
+
+## the "XDR" format: big-endian values, complex ones as (Re, Im) pairs
+n <- 8097L # one more than the chunk size of the vector writers
+for(x in list(c(NA, -n:n * 65537L),
+              c(NA, NaN, -Inf, -0, n:1 / 7),
+              complex(real = c(-0, 1:n), imaginary = c(5e-324, -(1:n) / 3)))) {
+    p <- if(is.complex(x))
+             writeBin(as.vector(rbind(Re(x), Im(x))), raw(), endian = "big")
+         else writeBin(x, raw(), endian = "big")
+    for(version in 2:3) {
+        s <- serialize(x, NULL, xdr = TRUE, version = version)
+        stopifnot(identical(tail(s, length(p)), p),
+                  identical(unserialize(s), x))
+    }
+}
+## the bytes written with an XDR library in R <= 4.6.x
+
+
+## NextMethod() in S3 method for [cr]bind signalled an error (PR#18779)
+.cce <- NULL; trace(cbind, quote(.cce <<- environment()))
+.rce <- NULL; trace(rbind, quote(.rce <<- environment()))
+cbind.a <- rbind.a <- function (...) NextMethod()
+cbind.b <- rbind.b <- function (..., deparse.level = 1)
+    list(NextMethod(, , deparse.level = deparse.level + 1, deparse.level),
+         .Generic, .Method, .Class, .GenericCallEnv, .GenericDefEnv)
+x <- structure(1, class = c("a", "b"))
+cb <- cbind(z = 0, x, 1 + x) # was Error .... : object not specified
+rb <- rbind(z = 0, x, 1 + x, deparse.level = 1) # ditto
+nm <- c("z", "x", "1 + x", "deparse.le...") # FIXME? "vel" would fit => off-by-one error?
+stopifnot(identical(cb,
+                    list(matrix(c(0, 1, 2, 1), nrow = 1L,
+                                dimnames = list(NULL, nm)),
+                         "cbind", "cbind.b",
+                         `attr<-`("b", "previous", c("a", "b")),
+                         .cce, .BaseNamespaceEnv)),
+          identical(rb,
+                    list(t(cb[[1L]]), "rbind", "rbind.b", cb[[4L]],
+                         .rce, .BaseNamespaceEnv)))
+rm(cbind.a, rbind.a, cbind.b, rbind.b)
+untrace(cbind)
+untrace(rbind)
+## in R < 4.7
+
+
+
+
+## Nested namespace access pkg::a::b::f parses, nesting to the left
+e <- quote(`::`(`::`(`::`(pkg, a), b), f))
+stopifnot(exprs = {
+    identical(str2lang("pkg::a::b::f"), e)
+    identical(deparse(e), "pkg::a::b::f")
+    identical(str2lang("pkg:::a::f"), quote(`::`(`:::`(pkg, a), f)))
+    identical(str2lang("'pkg'::a::\"f\""), quote(`::`(`::`("pkg", a), "f")))
+    identical(str2lang("stats::sd"), quote(`::`(stats, sd)))
+})
+## only names and strings: these are still syntax errors
+for(txt in c("f(x)::y", "(a::b)::c", "a::b$c::d", "1::a"))
+    stopifnot(inherits(tryCatch(str2lang(txt), error = identity), "error"))
+## parse data: '::' nodes are "expr", as before
+pd <- getParseData(parse(text = "pkg::a::f(1)", keep.source = TRUE))
+stopifnot(identical(pd$token[order(pd$id)],
+                    c("SYMBOL_PACKAGE", "NS_GET", "SYMBOL", "expr", "NS_GET",
+                      "SYMBOL_FUNCTION_CALL", "expr", "'('", "NUM_CONST",
+                      "expr", "')'", "expr")))
+## a missing sub-namespace is an error
+stopifnot(grepl("there is no sub-namespace 'stats::nope'",
+                tryCatch(stats::nope::sd, error = conditionMessage), fixed = TRUE))
 
 
 ## keep at end

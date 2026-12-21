@@ -223,7 +223,7 @@ p.lis <- c(if("Matrix" %in% row.names(installed.packages(.Library)))
            "PR17501",
            "parseDataEx", # PR16756
            p.fails,
-           "S3export",
+           "S3export", "nestedNS",
            "exNSS4", "exNSS4nil", "exSexpr")
 p.lis; (pBlis <- grep("^pkgB", p.lis, value=TRUE))
 pkgApath <- file.path(pkgPath, "pkgA")
@@ -352,6 +352,73 @@ ml <- myList(list(x = 1, y = 2:5, c = list(L = letters[1:4], "foo")))
 stopifnot(ok, inherits(ml, "myList"),
 	  "within.myList" %in% as.character(methods(within)),
 	  is.list(r <- within(ml, sum <- x+y)), r$sum == 3:6)
+
+## Sub-namespaces: R/<a>/<b> is the namespace pkg::a::b
+stopifnot(exprs = {
+    nestedNS::geom::area(1) == pi
+    identical(nestedNS::geom::shapes::square(2)$note,
+              "geom secret sees package internal")
+    nestedNS::geom::shapes::circle(1) == pi
+    nestedNS::top() == 4 * pi
+    nestedNS::utils2::helper() == "helper"
+    nestedNS::geom:::geom_secret() == "geom secret sees package internal"
+    is.function(nestedNS:::os_specific)
+    identical(getNamespaceExports("nestedNS::geom::shapes"), c("circle", "square")) ||
+    identical(getNamespaceExports("nestedNS::geom::shapes"), c("square", "circle"))
+    isNamespaceLoaded("nestedNS::geom")
+    !any(grepl("::", loadedNamespaces(), fixed = TRUE))
+    identical(environmentName(environment(nestedNS::geom::area)), "nestedNS::geom")
+})
+## a sub-namespace exports what its own NAMESPACE file declares, R/geom/NAMESPACE
+(m <- tryCatch(nestedNS::geom::geom_secret, error = conditionMessage))
+stopifnot(grepl("not an exported object from 'namespace:nestedNS::geom'", m, fixed = TRUE),
+          identical(getNamespaceExports("nestedNS::geom"), "area"),
+          identical(getNamespaceExports("nestedNS::utils2"), "helper"))
+## and nothing without one
+stopifnot(identical(getNamespaceExports("nestedNS::hidden"), character()),
+          nestedNS::hidden:::hidden_fun() == "hidden")
+(m <- tryCatch(nestedNS::hidden::hidden_fun, error = conditionMessage))
+stopifnot(grepl("not an exported object", m, fixed = TRUE))
+## the package NAMESPACE file exports only objects defined directly in R/
+local({
+    d <- file.path(tempfile(), "badNS")
+    dir.create(d, recursive = TRUE)
+    writeLines("export(top, geom::area)", file.path(d, "NAMESPACE"))
+    m <- tryCatch(parseNamespaceFile("badNS", dirname(d)),
+                  error = conditionMessage)
+    stopifnot(grepl("only objects defined directly in the R directory can be exported, not 'geom::area'",
+                    m, fixed = TRUE))
+})
+(m <- tryCatch(nestedNS::nope::f, error = conditionMessage))
+stopifnot(grepl("there is no sub-namespace 'nestedNS::nope'", m, fixed = TRUE))
+## closures serialize by reference to their sub-namespace
+sq <- unserialize(serialize(nestedNS::geom::shapes::square, NULL))
+stopifnot(identical(environment(sq), asNamespace("nestedNS::geom::shapes")))
+unloadNamespace("nestedNS")
+stopifnot(!isNamespaceLoaded("nestedNS::geom"),
+          nestedNS::geom::area(1) == pi) # loads again
+## after library(), top-level sub-namespaces can be named without the
+## package in code evaluated from the global environment
+library(nestedNS)
+stopifnot(exprs = {
+    geom::area(1) == pi
+    geom::shapes::circle(1) == pi
+    geom:::geom_secret() == "geom secret sees package internal"
+    top() == 4 * pi
+    identical(sort(attr(as.environment("package:nestedNS"), "subnamespaces")),
+              c(geom = "nestedNS::geom", hidden = "nestedNS::hidden",
+                utils2 = "nestedNS::utils2"))
+})
+## byte-compiled
+stopifnot(compiler::cmpfun(function() geom::area(1))() == pi)
+## not in code of namespaces: there 'geom' is a package name
+local({
+    f <- function() geom::area(1)
+    environment(f) <- asNamespace("tools")
+    stopifnot(inherits(tryCatch(f(), error = identity), "error"))
+})
+detach("package:nestedNS")
+stopifnot(inherits(tryCatch(geom::area(1), error = identity), "error"))
 
 
 ## These used to fail because of the sym.link in pkgA

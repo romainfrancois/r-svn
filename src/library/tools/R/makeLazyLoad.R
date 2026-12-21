@@ -35,6 +35,16 @@ code2LazyLoadDB <-
                   partial = TRUE))
         makeLazyLoadDB(ns, dbbase, compress = compress,
                        set.install.dir = set.install.dir)
+        ## one database per sub-namespace, R/namespaces/<a>/<b>/_code
+        subs <- .getNamespaceInfo(ns, "subnamespaces")
+        for (d in .subNamespaceDirs(pkgpath)) {
+            sub <- subs[[paste(package, gsub("/", "::", d, fixed = TRUE),
+                               sep = "::")]]
+            vars <- setdiff(ls(sub, all.names = TRUE), ".__NAMESPACE__.")
+            makeLazyLoadDB(sub, file.path(pkgpath, "R", "namespaces", d, "_code"),
+                           compress = compress, variables = vars,
+                           set.install.dir = set.install.dir)
+        }
     }
     else
         stop("all packages should have a NAMESPACE")
@@ -364,6 +374,9 @@ makeLazyLoading <-
                         compress = compress,
                         set.install.dir = set.install.dir)
         file.copy(loaderFile, codeFile, TRUE)
+        ## sub-namespaces now load from their databases
+        for (d in .subNamespaceDirs(pkgpath))
+            unlink(file.path(pkgpath, "R", "namespaces", d, "_code"))
     }
 
     invisible()

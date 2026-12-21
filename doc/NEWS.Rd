@@ -184,6 +184,14 @@
       to the \env{SOURCE_DATE_EPOCH} environment variable allows to provide
       \dQuote{reproducible builds} of \R, thanks to \I{Dirk Eddelbuettel}'s
       \PR{19417} and 5 previous \acronym{PR}s.
+
+      \item \code{license()} or \code{licence()} now \emph{return} the
+      licence text.
+
+      \item \pkg{methods} package internals \code{.updateMethodsInTable()}
+      and \code{.resetInheritedMedthods()} became more efficient, speeding
+      up \code{loadNamespace(<pkg>)} for S4 using packages, thanks to
+      \I{Michael Chirico}'s \PR{19237} and \PR{19239}.
     }
   }
 
@@ -712,6 +720,11 @@
       \code{FALSE} (unsupported) rather than \code{NA} (unknown).
       Thanks to \I{Trevor Davis} for the report and patch (\PR{19296}).
 
+      \item Calling \code{NextMethod} in an S3 method for \code{cbind}
+      or \code{rbind} signalled an error hence failed to dispatch any
+      next method including the internal default method (\PR{18799}).
+      Thanks to \I{Aidan Lakshman} for investigating during the 2026
+      \I{R Project Sprint}.
     }
   }
 }
@@ -800,6 +813,11 @@
       \item \code{asS4(NULL)} no longer invalidates the \R session, as the
       S4 bit should not be set on such never-duplicated objects, fixing
       \PR{19418} thanks to \I{Kevin Ushey}'s patch and report.
+
+      \item \code{findInterval(x, vec)} now also works when
+      \code{length(vec)} and the location found exceed \eqn{2^{30}}{2^30},
+      thanks to \I{Eric Brown}'s \PR{19424}.
+      In addition, \code{checkNA = FALSE} now also has the desired effect.
     }
   }
 }

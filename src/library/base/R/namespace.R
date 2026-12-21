@@ -117,20 +117,30 @@ loadedNamespaces <- function() {
     invisible(subs)
 }
 
-## exports given as "a::b::f" in NAMESPACE go to sub-namespace "pkg::a::b"
-.exportSubNamespaces <- function(package, exports)
+## The public API of a sub-namespace is declared in its own NAMESPACE
+## file, R/<a>/<b>/NAMESPACE in the sources, installed next to its code,
+## with export() and exportPattern() directives only.  Without it, the
+## sub-namespace exports nothing: its objects are reached with ':::'.
+## Applied when the package namespace is sealed, so objects created by
+## .onLoad() can be exported.
+.exportSubNamespace <- function(ns, pkgpath)
 {
-    path <- sub("::[^:]+$", "", exports)
-    var <- sub("^.*::", "", exports)
-    for (p in unique(path)) {
-        nsname <- paste(package, p, sep = "::")
-        sub <- .Internal(getRegisteredNamespace(nsname))
-        if (is.null(sub))
-            stop(gettextf("cannot export %s: there is no sub-namespace %s",
-                          paste(sQuote(exports[path == p]), collapse = ", "),
-                          sQuote(nsname)), call. = FALSE, domain = NA)
-        namespaceExport(sub, var[path == p])
-    }
+    nsname <- .getNamespaceInfo(ns, "spec")[["name"]]
+    dir <- file.path(pkgpath, "R", "namespaces",
+                     gsub("::", "/", sub("^[^:]+::", "", nsname), fixed = TRUE))
+    if (!file.exists(file.path(dir, "NAMESPACE")))
+        return(invisible())
+    nsInfo <- parseNamespaceFile(basename(dir), dirname(dir))
+    other <- setdiff(names(Filter(length, nsInfo)),
+                     c("exports", "exportPatterns"))
+    if (length(other))
+        stop(gettextf("the NAMESPACE file of sub-namespace %s can only have export() and exportPattern() directives",
+                      sQuote(nsname)), call. = FALSE, domain = NA)
+    exports <- nsInfo$exports
+    for (p in nsInfo$exportPatterns)
+        exports <- c(ls(ns, pattern = p, all.names = TRUE), exports)
+    stoplist <- c(".__NAMESPACE__.", ".__S3MethodsTable__.", ".packageName")
+    namespaceExport(ns, unique(exports[exports %notin% stoplist]))
 }
 
 .subNamespaces <- function(package)
@@ -982,15 +992,14 @@ loadNamespace <- function (package, lib.loc = NULL,
             exports <- exports[! exports %in% stoplist]
         }
 	if(lev > 2L) message("--- processing exports for ", dQuote(package))
-        if (any(subexp <- grepl("::", exports, fixed = TRUE))) {
-            .exportSubNamespaces(package, exports[subexp])
-            exports <- exports[!subexp]
-        }
         namespaceExport(ns, exports)
 	if(lev > 2L) message("--- sealing exports for ", dQuote(package))
         sealNamespace(ns)
-        for (n in .subNamespaces(package))
-            lockEnvironment(.Internal(getRegisteredNamespace(n)), TRUE)
+        for (n in .subNamespaces(package)) {
+            sub <- .Internal(getRegisteredNamespace(n))
+            .exportSubNamespace(sub, pkgpath)
+            lockEnvironment(sub, TRUE)
+        }
         runUserHook(package, pkgpath)
         on.exit()
 	if(lev > 0L) message("- done loading ", dQuote(package))
@@ -1661,6 +1670,12 @@ parseNamespaceFile <- function(package, package.lib, mustExist = TRUE)
                export = {
                    exp <- e[-1L]
                    exp <- structure(asChar(exp), names = names(exp))
+                   ## only objects of the namespace itself: a sub-namespace
+                   ## declares its exports in its own NAMESPACE file
+                   if(any(sub <- grepl("::", exp, fixed = TRUE)))
+                       stop(gettextf("only objects defined directly in the R directory can be exported, not %s: a sub-namespace declares its exports in its own NAMESPACE file, as R/a/NAMESPACE",
+                                     paste(sQuote(exp[sub]), collapse = ", ")),
+                            call. = FALSE, domain = NA)
                    exports <<- c(exports, exp)
                },
                exportPattern = {

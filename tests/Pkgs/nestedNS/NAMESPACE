@@ -1,3 +1,1 @@
 export(top)
-export(geom::area, geom::shapes::square, geom::shapes::circle)
-export(utils2::helper)

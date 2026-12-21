@@ -369,8 +369,26 @@ stopifnot(exprs = {
     !any(grepl("::", loadedNamespaces(), fixed = TRUE))
     identical(environmentName(environment(nestedNS::geom::area)), "nestedNS::geom")
 })
+## a sub-namespace exports what its own NAMESPACE file declares, R/geom/NAMESPACE
 (m <- tryCatch(nestedNS::geom::geom_secret, error = conditionMessage))
-stopifnot(grepl("not an exported object from 'namespace:nestedNS::geom'", m, fixed = TRUE))
+stopifnot(grepl("not an exported object from 'namespace:nestedNS::geom'", m, fixed = TRUE),
+          identical(getNamespaceExports("nestedNS::geom"), "area"),
+          identical(getNamespaceExports("nestedNS::utils2"), "helper"))
+## and nothing without one
+stopifnot(identical(getNamespaceExports("nestedNS::hidden"), character()),
+          nestedNS::hidden:::hidden_fun() == "hidden")
+(m <- tryCatch(nestedNS::hidden::hidden_fun, error = conditionMessage))
+stopifnot(grepl("not an exported object", m, fixed = TRUE))
+## the package NAMESPACE file exports only objects defined directly in R/
+local({
+    d <- file.path(tempfile(), "badNS")
+    dir.create(d, recursive = TRUE)
+    writeLines("export(top, geom::area)", file.path(d, "NAMESPACE"))
+    m <- tryCatch(parseNamespaceFile("badNS", dirname(d)),
+                  error = conditionMessage)
+    stopifnot(grepl("only objects defined directly in the R directory can be exported, not 'geom::area'",
+                    m, fixed = TRUE))
+})
 (m <- tryCatch(nestedNS::nope::f, error = conditionMessage))
 stopifnot(grepl("there is no sub-namespace 'nestedNS::nope'", m, fixed = TRUE))
 ## closures serialize by reference to their sub-namespace
@@ -387,8 +405,9 @@ stopifnot(exprs = {
     geom::shapes::circle(1) == pi
     geom:::geom_secret() == "geom secret sees package internal"
     top() == 4 * pi
-    identical(attr(as.environment("package:nestedNS"), "subnamespaces"),
-              c(geom = "nestedNS::geom", utils2 = "nestedNS::utils2"))
+    identical(sort(attr(as.environment("package:nestedNS"), "subnamespaces")),
+              c(geom = "nestedNS::geom", hidden = "nestedNS::hidden",
+                utils2 = "nestedNS::utils2"))
 })
 ## byte-compiled
 stopifnot(compiler::cmpfun(function() geom::area(1))() == pi)

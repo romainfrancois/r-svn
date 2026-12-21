@@ -379,7 +379,8 @@ function(dir, outDir)
 ## Sub-namespaces: each subdirectory R/<a>/<b> of the sources, other
 ## than the OS-specific R/unix and R/windows, holds the code of the
 ## namespace pkg::a::b.  Its files are collated in C locale order into
-## R/namespaces/<a>/<b>/_code.
+## R/namespaces/<a>/<b>/_code.  Its NAMESPACE file, declaring its
+## exports, is copied to R/namespaces/<a>/<b>/NAMESPACE.
 .install_subnamespace_code_files <-
 function(codeDir, outCodeDir)
 {
@@ -402,6 +403,9 @@ function(codeDir, outCodeDir)
                                       OS_subdirs = character())
         outFile <- file.path(out, "_code")
         file.create(outFile)
+        nsFile <- file.path(codeDir, d, "NAMESPACE")
+        if(file.exists(nsFile))
+            file.copy(nsFile, out, overwrite = TRUE)
         if(length(files)) {
             for(f in files) {
                 op <- options(showErrorCalls = FALSE)
